@@ -1,2 +1,2 @@
 # ShiftOS
-Employee experience and workforce management platform
+Employee experience and workforce management platform.
