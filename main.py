@@ -5,6 +5,7 @@ import os
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi import Request, Form
 from pwdlib import PasswordHash
+from datetime import date
 
 password_hash = PasswordHash.recommended()
 
@@ -131,3 +132,97 @@ def logout(request: Request):
     request.session.clear()
     return{"message": "Logout successful"}
 
+@app.post("/pto/requests", status_code=201)
+def submit_pto(request: Request, request_date: date = Form(),
+               minutes: int = Form(gt=0)):
+    employee = get_current_employee(request)
+
+    with closing(get_connection()) as connection:
+        with connection:
+            result = connection.execute("""
+                INSERT INTO pto_requests 
+                (employee_id, request_date, minutes)
+                VALUES (?, ?, ?)
+            """, (employee["id"], request_date.isoformat(), minutes))
+
+        return {"message": "PTO request submitted",
+                "request_id": result.lastrowid}
+
+@app.get("/pto/requests")
+def get_pto_requests(request: Request):
+        employee = get_current_employee(request)
+
+        with closing(get_connection()) as connection:
+            if employee["role"] == "manager":
+                requests = connection.execute("""
+                    SELECT * FROM pto_requests
+                    """).fetchall()
+            else:
+                requests = connection.execute("""
+                    SELECT * FROM pto_requests
+                    WHERE employee_id = ?
+                    """, (employee["id"],)).fetchall()
+
+        return [dict(item) for item in requests]
+
+@app.post("/pto/requests/{request_id}/approve")
+def approve_pto(request_id: int, request: Request):
+    manager = get_current_employee(request)
+
+    if manager["role"] != "manager":
+        raise HTTPException(403, "Access denied")
+
+    with closing(get_connection()) as connection:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+
+            pto = connection.execute("""
+                SELECT * FROM pto_requests WHERE ID = ?
+                """, (request_id,)).fetchone()
+
+            if pto is None:
+                raise HTTPException(404, "Request not found")
+
+            if pto["status"] != "pending":
+                raise HTTPException(409, "Request already reviewed")
+
+            if pto ["employee_id"] == manager["id"]:
+                raise HTTPException(403, "Cannot approve own request")
+
+            result = connection.execute("""
+                UPDATE employees
+                SET pto_minutes = pto_minutes - ?
+                WHERE id = ? AND pto_minutes >= ?
+                """, (pto["minutes"], pto["employee_id"], pto["minutes"]))
+
+            if result.rowcount == 0:
+                raise HTTPException(409, "Insufficient PTO balance")
+
+            connection.execute("""
+                UPDATE pto_requests
+                SET status = 'approved', reviewed_by = ?
+                WHERE id = ?
+                """, (manager["id"], request_id))
+
+    return {"message": "PTO request approved"}
+
+@app.post("/pto/requests/{request_id}/reject")
+def reject_pto(request_id: int, request: Request):
+    manager = get_current_employee(request)
+
+    if manager["role"] != "manager":
+        raise HTTPException(403, "Access denied")
+
+    with closing(get_connection()) as connection:
+        with connection:
+            result = connection.execute("""
+                UPDATE pto_requests
+                SET status = 'rejected', reviewed_by = ?
+                WHERE id = ? AND status = 'pending'
+                AND employee_id != ?
+                """, (manager["id"], request_id, manager["id"]))
+
+            if result.rowcount == 0:
+                raise HTTPException(409, "Request cannot be rejected")
+
+    return {"message": "PTO request rejected"}

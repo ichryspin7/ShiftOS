@@ -23,5 +23,17 @@ cursor.execute("""
         CHECK(end_time > start_time)
       )
      """)
+cursor.execute("""
+    CREATE TABLE IF NOT EXISTS pto_requests (
+        id INTEGER PRIMARY KEY,
+        employee_id INTEGER NOT NULL REFERENCES employees(id),
+        request_date TEXT NOT NULL,
+        minutes INTEGER NOT NULL CHECK(minutes > 0),
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(status IN ('pending', 'approved', 'rejected')),
+        reviewed_by INTEGER REFERENCES employees(id)
+        
+    )
+""")
 connection.commit()
 connection.close()
